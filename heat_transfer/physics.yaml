@@ -1,0 +1,34 @@
+material:
+  type: steel
+  density: 7850.0
+  conductivity: 50.0
+  specific_heat: 500.0
+
+initial_condition:
+  global_temperature: 20.0
+
+boundary_conditions:
+  surface_heat_flux_1:
+    attribute_id: 1
+    type: Neumann
+    value: 8000.0
+    faces: [face283, face339]
+  surface_heat_flux_2:
+    attribute_id: 2
+    type: Neumann
+    value: 9000.0
+    faces: [face210, face323, face343]
+  convective_heat_flux_3:
+    attribute_id: 3
+    type: Robin
+    h_coefficient: 20.0
+    T_ambient: 5.0
+  insulated:
+    attribute_id: 4
+    type: Neumann
+    value: 0.0
+
+simulation_control:
+  total_time_seconds: 100.0
+  time_step_seconds: 5.0
+  theta: 0.57
