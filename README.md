@@ -13,7 +13,9 @@ EHYB achieves **4.59x SpMV speedup** on the CFD non-symmetric matrix and **2.60x
 
 ```
 EHYB/
-├── libmfem.a              # Pre-built MFEM static library (v4.x)
+├── mfem-install/          # Bundled MFEM headers + static library (no external install needed)
+│   ├── include/           # MFEM headers (~293 files)
+│   └── lib/libmfem.a      # Pre-built MFEM static library (~47 MB)
 ├── EHYB/                  # Core EHYB GPU kernel library (arch-specific)
 │   ├── kernel.cu/h        # BlockELL + ER SpMV CUDA kernels
 │   ├── spmv.cu/h          # SpMV API and matrix structures
@@ -45,9 +47,10 @@ EHYB/
 ### Prerequisites
 
 1. **CUDA Toolkit** (nvcc) — tested with CUDA 12.9
-2. **MFEM headers** — install MFEM from source or system package; the static library `libmfem.a` is provided in the repo root
-3. **OpenMP** — for mt-metis partitioning (`-fopenmp`)
-4. A **CUDA-capable GPU** with compute capability >= sm_70 (Volta or newer)
+2. **OpenMP** — for mt-metis partitioning (`-fopenmp`)
+3. A **CUDA-capable GPU** with compute capability >= sm_70 (Volta or newer)
+
+MFEM headers and the pre-built `libmfem.a` are bundled in `mfem-install/` — no separate MFEM installation required.
 
 ### Step 1: Configure GPU Architecture
 
@@ -105,7 +108,7 @@ make CUDA_HOME=/usr/local/cuda MFEM_DIR=/opt/mfem-install
 ```
 
 - `CUDA_HOME` — CUDA toolkit path (default: `/usr/local/cuda`)
-- `MFEM_DIR` — MFEM installation with headers (default: `~/mfem/mfem-install`)
+- `MFEM_DIR` — MFEM bundled in `mfem-install/` (default: `../mfem-install`)
 
 ---
 

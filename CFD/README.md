@@ -31,6 +31,8 @@ cd ../CFD
 make                      # builds navier_helmet_gpu and navier_helmet_cusparse
 ```
 
+`make` uses the bundled MFEM in `../mfem-install/` by default. Override with `MFEM_DIR=/path/to/your/mfem` if needed.
+
 ## Run
 
 ### EHYB variant (recommended)

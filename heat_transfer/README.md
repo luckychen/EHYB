@@ -29,6 +29,8 @@ cd ../heat_transfer
 make                      # builds heat3d_gpu
 ```
 
+`make` uses the bundled MFEM in `../mfem-install/` by default. Override with `MFEM_DIR=/path/to/your/mfem` if needed.
+
 ## Run
 
 Default: 20 steps (100 s), EHYB backend, GPU device 0

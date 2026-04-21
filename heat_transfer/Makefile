@@ -13,7 +13,8 @@
 
 # --- Configurable paths ---
 CUDA_HOME  ?= $(HOME)/miniconda3/envs/cuda
-MFEM_DIR   ?= $(HOME)/mfem/mfem-install
+# MFEM bundled in repo root (../mfem-install). Override if using system MFEM.
+MFEM_DIR   ?= ../mfem-install
 MFEM_INC   = -I$(MFEM_DIR)/include
 
 NVCC       = $(CUDA_HOME)/bin/nvcc
@@ -32,8 +33,8 @@ CUFLAGS    = -O3 -Xcompiler -fopenmp \
 EHYB_OBJS  = ../EHYB/kernel.o ../EHYB/spmv.o ../EHYB/convert.o \
              ../EHYB/reordering.o ../EHYB/mmio.o ../EHYB/gpu_detect.o
 
-# MFEM static library
-MFEM_LIB   = ../libmfem.a
+# MFEM static library (bundled in repo root)
+MFEM_LIB   = ../mfem-install/lib/libmfem.a
 
 # mt-metis library
 MTMETIS    = -L../EHYB -lmtmetis
@@ -55,7 +56,7 @@ check_deps:
 		exit 1; \
 	fi
 	@if [ ! -f $(MFEM_LIB) ]; then \
-		echo "Error: $(MFEM_LIB) not found."; \
+		echo "Error: $(MFEM_LIB) not found. MFEM library should be at ../mfem-install/lib/libmfem.a"; \
 		exit 1; \
 	fi
 
