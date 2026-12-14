@@ -189,8 +189,17 @@ timing (CSR with each strategy, ELL, SELL-P, hybrid, COO):
 
 The SuiteSparse matrices of the paper are at `https://sparse.tamu.edu/<group>/<name>`:
 Fluorem/PR02R, GHS_psdef/bmw7st_1, Wissgott/parabolic_fem, AMD/G3_circuit, GHS_psdef/apache2,
-CEMW/tmt_unsym, Schmid/thermal2, Bodendiek/CurlCurl_2. The two application matrices
-(`A_heat`, `A_oseen`) are available from the author on request.
+CEMW/tmt_unsym, Schmid/thermal2, Bodendiek/CurlCurl_2. The two application matrices are not
+included. They can be assembled with MFEM from the meshes in this repository and written in
+Matrix Market format with `mfem::SparseMatrix::PrintMM`:
+
+- `A_heat`: the left-hand-side matrix of the theta scheme of the heat-transfer program (mass,
+  conduction and Robin boundary terms; P1 elements on `heat_transfer/gear_casing.mesh`,
+  theta = 0.57 and dt = 5 s as in `physics.yaml`); 234,158 rows, 3,072,242 nonzeros.
+- `A_oseen`: the complete Oseen matrix of the CFD flow at t = 0.5 s (P2 velocity on
+  `CFD/helmet.mesh`, time step 1e-3 s), including the convection couplings between velocity
+  components; 94,365 rows, 7,363,791 nonzeros. The GPU programs store the operator without
+  these couplings (2,454,597 nonzeros).
 
 ---
 
