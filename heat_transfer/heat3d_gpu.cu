@@ -22,6 +22,10 @@
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cusparse.h>
+#include "r3_cusparse.h"
+#ifdef USE_GINKGO
+#include "heat_ginkgo.h"
+#endif
 
 #include "gpu_detect.h"
 #include "kernel.h"
@@ -216,8 +220,10 @@ static void cusparse_B_init(CuSparseB* B, const int* rowPtr, const int* colIdx,
     double a=1.0, b=0.0; size_t bufSize=0;
     cusparseSpMV_bufferSize(B->handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
                             &a, B->matDescr, B->vecX, &b, B->vecY,
-                            CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &bufSize);
+                            CUDA_R_64F, R3_SPMV_ALG, &bufSize);
     B->buffer = NULL; if (bufSize > 0) cudaMalloc(&B->buffer, bufSize);
+    r3_preprocess(B->handle, B->matDescr, B->vecX, B->vecY, dim, dim, B->buffer,
+                  NULL, NULL, "heat_B");
     cudaFree(tmpX); cudaFree(tmpY);
 }
 
@@ -228,7 +234,7 @@ static void cusparse_B_spmv(CuSparseB* B, double* x_d, double* y_d)
     double a=1.0, b=0.0;
     cusparseSpMV(B->handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
                  &a, B->matDescr, B->vecX, &b, B->vecY,
-                 CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, B->buffer);
+                 CUDA_R_64F, R3_SPMV_ALG, B->buffer);
 }
 
 static void cusparse_B_free(CuSparseB* B)
@@ -271,8 +277,10 @@ static void cusparse_A_init(CuSparseA* csA, const int* rowPtr, const int* colIdx
     double a=1.0, b=0.0; size_t bufSize=0;
     cusparseSpMV_bufferSize(csA->sp_handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
                             &a, csA->matA, csA->vecP, &b, csA->vecAp,
-                            CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &bufSize);
+                            CUDA_R_64F, R3_SPMV_ALG, &bufSize);
     csA->spBuf = NULL; if (bufSize > 0) cudaMalloc(&csA->spBuf, bufSize);
+    r3_preprocess(csA->sp_handle, csA->matA, csA->vecP, csA->vecAp, dim, dim, csA->spBuf,
+                  NULL, NULL, "heat_A");
     cudaFree(tmpP); cudaFree(tmpAp);
 }
 
@@ -283,7 +291,7 @@ static void cusparse_A_spmv(CuSparseA* csA, double* p_d, double* Ap_d)
     double a=1.0, b=0.0;
     cusparseSpMV(csA->sp_handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
                  &a, csA->matA, csA->vecP, &b, csA->vecAp,
-                 CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, csA->spBuf);
+                 CUDA_R_64F, R3_SPMV_ALG, csA->spBuf);
 }
 
 static void cusparse_A_free(CuSparseA* csA)
@@ -611,6 +619,8 @@ int main(int argc, char* argv[])
     int conv_check_freq = 10;
     double tol = 1e-12;
     int max_cg_iter = 2000;
+    const char* dump_file = "";
+    const char* gko_format = "";
 
     OptionsParser args(argc, argv);
     args.AddOption(&mesh_file, "-m", "--mesh", "Mesh file.");
@@ -622,15 +632,23 @@ int main(int argc, char* argv[])
     args.AddOption(&conv_check_freq, "-f", "--conv-freq", "CG convergence check frequency.");
     args.AddOption(&tol, "-t", "--tol", "CG tolerance.");
     args.AddOption(&max_cg_iter, "-i", "--max-iter", "Max CG iterations.");
+    args.AddOption(&dump_file, "-o", "--dump",
+                   "Write the final temperature (original ordering, raw doubles) to this file.");
+#ifdef USE_GINKGO
+    args.AddOption(&gko_format, "-g", "--ginkgo",
+                   "Solve with Ginkgo CG + scalar Jacobi; the value is the operator format.");
+#endif
     args.Parse();
     if (!args.Good()) { args.PrintUsage(std::cout); return 1; }
+    const bool use_ginkgo = (gko_format[0] != '\0');
 
+    r3_device_guard();
     cudaSetDevice(deviceId);
 
     printf("=================================================================\n");
     printf("Phase 6.3: End-to-End MFEM + GPU Heat Transfer\n");
     printf("=================================================================\n");
-    printf("SpMV backend: %s\n", use_cusparse ? "cuSPARSE CSR" : "EHYB");
+    printf("SpMV backend: %s\n", use_ginkgo ? "Ginkgo" : (use_cusparse ? "cuSPARSE CSR" : "EHYB"));
     printf("GPU device: %d\n\n", deviceId);
 
     GPUConfig gpuConfig = detectGPU(deviceId);
@@ -801,8 +819,10 @@ int main(int argc, char* argv[])
     // cuSPARSE for A (comparison mode)
     CuSparseA csA;
     int *A_rowPtr = NULL, *A_colIdx = NULL; double* A_vals = NULL;
-    if (use_cusparse) {
+    if (use_cusparse || use_ginkgo) {
         coo_to_csr(&cooA, &A_rowPtr, &A_colIdx, &A_vals);
+    }
+    if (use_cusparse) {
         cusparse_A_init(&csA, A_rowPtr, A_colIdx, A_vals, n_dofs, cooA.totalNum);
         printf("  cuSPARSE setup (A): done\n");
     }
@@ -828,6 +848,17 @@ int main(int argc, char* argv[])
     // PCG workspace
     PCGWorkspace ws;
     pcg_workspace_init(&ws, n_dofs);
+
+#ifdef USE_GINKGO
+    GkoHeat* gk = NULL;
+    int gko_not_converged = 0;
+    if (use_ginkgo) {
+        double t_g0 = get_time_ms();
+        gk = gko_heat_init(n_dofs, cooA.totalNum, A_rowPtr, A_colIdx, A_vals,
+                           gko_format, tol, max_cg_iter, rhs_d, T_d);
+        printf("  Ginkgo setup: %.1f ms\n", get_time_ms() - t_g0);
+    }
+#endif
 
     // Record initial T range
     double T_min_init = u_init.Min(), T_max_init = u_init.Max();
@@ -872,6 +903,15 @@ int main(int argc, char* argv[])
         cudaEventRecord(ev_pcg_s);
 
         int cg_iters;
+#ifdef USE_GINKGO
+        if (use_ginkgo) {
+            // same cold start as pcg_solve in the first step, warm start afterwards
+            if (step == 1) cudaMemset(T_d, 0, n_dofs*sizeof(double));
+            int conv = 0;
+            cg_iters = gko_heat_solve(gk, &conv);
+            if (!conv) gko_not_converged++;
+        } else
+#endif
         if (use_cusparse) {
             cg_iters = pcg_solve_cusparse(&ws, &csA, inv_diag_d,
                                            rhs_d, T_d, max_cg_iter, tol,
@@ -915,13 +955,26 @@ int main(int argc, char* argv[])
         if (T_result[i] > T_max) T_max = T_result[i];
     }
 
+    if (dump_file[0] != '\0') {
+        FILE* fd = fopen(dump_file, "wb");
+        if (!fd) { printf("  ERROR: cannot write %s\n", dump_file); return 1; }
+        fwrite(T_result, sizeof(double), n_dofs, fd);
+        fclose(fd);
+        printf("  Final temperature written to %s (%d doubles)\n", dump_file, n_dofs);
+    }
+
     // =====================================================================
     // Summary
     // =====================================================================
     printf("\n=================================================================\n");
     printf("SIMULATION COMPLETE — Phase 6.3 (End-to-End)\n");
     printf("=================================================================\n");
-    printf("  Backend: %s\n", use_cusparse ? "cuSPARSE CSR" : "EHYB");
+    printf("  Backend: %s\n", use_ginkgo ? "Ginkgo" : (use_cusparse ? "cuSPARSE CSR" : "EHYB"));
+    printf("  cuSPARSE config: %s, preprocess total %.3f ms\n",
+           r3_alg().name, r3_preprocess_total_ms());
+#ifdef USE_GINKGO
+    if (use_ginkgo) printf("  Ginkgo steps not converged: %d\n", gko_not_converged);
+#endif
     printf("  Mesh: %s\n", mesh_file);
     printf("  DOFs: %d, P%d elements\n", n_dofs, order);
     printf("  Steps: %d, dt=%.1f s, total=%.1f s physics time\n",
@@ -967,8 +1020,13 @@ int main(int argc, char* argv[])
     cusparse_B_free(&csB);
     if (use_cusparse) {
         cusparse_A_free(&csA);
+    }
+    if (use_cusparse || use_ginkgo) {
         free(A_rowPtr); free(A_colIdx); free(A_vals);
     }
+#ifdef USE_GINKGO
+    if (gk) gko_heat_free(gk);
+#endif
     freeCOO(&cooA); freeCOO(&cooB);
     delete A_ptr; delete B_ptr;
     cudaEventDestroy(sim_start); cudaEventDestroy(sim_stop);

@@ -65,3 +65,19 @@ $(TARGET): $(TARGET).cu $(EHYB_OBJS)
 
 clean:
 	rm -f $(TARGET)
+
+# --- Ginkgo build of the heat application: make heat3d_ginkgo (not part of "make all";
+# needs Ginkgo 1.11.0 installed at GINKGO_DIR, see reproduce/build_ginkgo.sh) ---
+GINKGO_DIR ?= $(HOME)/ginkgo-1.11.0/install
+GKO_LIBDIR  = $(firstword $(wildcard $(GINKGO_DIR)/lib64) $(GINKGO_DIR)/lib)
+GKO_LIBS    = -L$(GKO_LIBDIR) -Xlinker -rpath -Xlinker $(GKO_LIBDIR) \
+              -L$(CUDA_HOME)/targets/x86_64-linux/lib \
+              -Xlinker -rpath-link -Xlinker $(CUDA_HOME)/targets/x86_64-linux/lib \
+              -lginkgo -lginkgo_omp -lginkgo_cuda -lginkgo_reference -lginkgo_hip \
+              -lginkgo_dpcpp -lginkgo_device
+
+heat_ginkgo.o: heat_ginkgo.cpp heat_ginkgo.h
+	g++ -O3 -std=c++17 -I$(GINKGO_DIR)/include -c $< -o $@
+
+heat3d_ginkgo: heat3d_gpu.cu heat_ginkgo.o $(EHYB_OBJS)
+	$(NVCC) $(CUFLAGS) -DUSE_GINKGO -Xcompiler -fopenmp $< heat_ginkgo.o $(EHYB_OBJS) $(MTMETIS) $(CUDA_LIB) $(MFEM_LIB) $(GKO_LIBS) -o $@

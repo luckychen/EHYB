@@ -72,3 +72,19 @@ navier_helmet_cusparse: navier_helmet_cusparse.cu ../EHYB/gpu_detect.o
 
 clean:
 	rm -f navier_helmet_gpu navier_helmet_cusparse
+
+# --- Ginkgo build of the cuSPARSE CFD program (momentum solve with Ginkgo BiCGSTAB) ---
+# make navier_helmet_ginkgo      (not part of "make all"; needs Ginkgo 1.11.0 installed at GINKGO_DIR)
+GINKGO_DIR ?= $(HOME)/ginkgo-1.11.0/install
+GKO_LIBDIR  = $(firstword $(wildcard $(GINKGO_DIR)/lib64) $(GINKGO_DIR)/lib)
+GKO_LIBS    = -L$(GKO_LIBDIR) -Xlinker -rpath -Xlinker $(GKO_LIBDIR) \
+              -L$(CUDA_HOME)/targets/x86_64-linux/lib \
+              -Xlinker -rpath-link -Xlinker $(CUDA_HOME)/targets/x86_64-linux/lib \
+              -lginkgo -lginkgo_omp -lginkgo_cuda -lginkgo_reference -lginkgo_hip \
+              -lginkgo_dpcpp -lginkgo_device
+
+cfd_ginkgo.o: cfd_ginkgo.cpp cfd_ginkgo.h
+	g++ -O3 -std=c++17 -I$(GINKGO_DIR)/include -c $< -o $@
+
+navier_helmet_ginkgo: navier_helmet_cusparse.cu cfd_ginkgo.o cfd_ginkgo.h ../EHYB/gpu_detect.o
+	$(NVCC) $(CUFLAGS) -DUSE_GINKGO $< cfd_ginkgo.o ../EHYB/gpu_detect.o $(CUDA_LIB) $(MFEM_LIB) $(GKO_LIBS) -o $@

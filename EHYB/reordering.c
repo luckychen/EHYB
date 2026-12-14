@@ -53,7 +53,7 @@ void matrixReorder_unsym(matrixCOO* inputMatrix)
 	uint32_t* expandI = (uint32_t*)malloc(sizeof(uint32_t)*inputMatrix->totalNum*2+dimension);
 	int* I = inputMatrix->I;
 	uint32_t* expandRowIdx = (uint32_t*)malloc(sizeof(uint32_t)*(dimension + 1));
-	uint32_t* expandNumInRow = (uint32_t*)malloc(sizeof(uint32_t)*(dimension + 1));
+	uint32_t* expandNumInRow = (uint32_t*)calloc(sizeof(uint32_t), (dimension + 1)); // zero-initialised (was malloc, incremented uninitialised)
 	for(int i = 0; i < inputMatrix->totalNum; ++i){
 		J[i] = inputMatrix->J[i];
 		tempJ = inputMatrix->J[i];  

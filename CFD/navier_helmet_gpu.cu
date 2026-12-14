@@ -34,6 +34,7 @@
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cusparse.h>
+#include "r3_cusparse.h"
 // cusolverDn.h no longer needed (S_p uses iterative CG, not dense Cholesky)
 
 #include "gpu_detect.h"
@@ -256,9 +257,10 @@ struct SpCGSolver {
         CHECK_CUSPARSE(cusparseSpMV_bufferSize(sp_h,
             CUSPARSE_OPERATION_NON_TRANSPOSE,
             &one, sp_mat, dn_p, &zero, dn_Ap,
-            CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &buf_sz));
+            CUDA_R_64F, R3_SPMV_ALG, &buf_sz));
         spmv_buf = nullptr;
         if (buf_sz > 0) CHECK_CUDA(cudaMalloc(&spmv_buf, buf_sz));
+        r3_preprocess(sp_h, sp_mat, dn_p, dn_Ap, n, n, spmv_buf, d_p, d_Ap, "cfd_Sp");
     }
 
     // Jacobi-PCG with device-side scalars — only syncs every cf iters for convergence
@@ -286,7 +288,7 @@ struct SpCGSolver {
             // Ap = Sp * p  (cusparseSpMV always takes host alpha/beta)
             CHECK_CUSPARSE(cusparseSpMV(sp_h, CUSPARSE_OPERATION_NON_TRANSPOSE,
                 &sp_one, sp_mat, dn_p, &sp_zero, dn_Ap,
-                CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, spmv_buf));
+                CUDA_R_64F, R3_SPMV_ALG, spmv_buf));
             CHECK_CUBLAS(cublasDdot(bl_h, n, d_p, 1, d_Ap, 1, d_pAp)); // pAp = p·Ap
             sp_cg_alpha<<<1,1>>>(d_alpha, d_neg_alpha, d_rz, d_pAp);    // α, -α on device
             CHECK_CUBLAS(cublasDaxpy(bl_h, n, d_alpha,     d_p,  1, d_phi, 1)); // x+=α*p
@@ -454,8 +456,10 @@ static void prep_spmv(cusparseHandle_t sp, CsrMat* A) {
     size_t bs = 0;
     CHECK_CUSPARSE(cusparseSpMV_bufferSize(sp, CUSPARSE_OPERATION_NON_TRANSPOSE,
         &alpha, A->sp, A->vx_desc, &beta, A->vy_desc,
-        CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &bs));
+        CUDA_R_64F, R3_SPMV_ALG, &bs));
     if (bs > 0) CHECK_CUDA(cudaMalloc(&A->spmv_buf, bs));
+    r3_preprocess(sp, A->sp, A->vx_desc, A->vy_desc, A->n, A->m, A->spmv_buf,
+                  nullptr, nullptr, "cfd_B/Bt");
 }
 
 static void spmv_csr(cusparseHandle_t sp, CsrMat* A, double alpha, double* x,
@@ -464,7 +468,7 @@ static void spmv_csr(cusparseHandle_t sp, CsrMat* A, double alpha, double* x,
     CHECK_CUSPARSE(cusparseDnVecSetValues(A->vy_desc, y));
     CHECK_CUSPARSE(cusparseSpMV(sp, CUSPARSE_OPERATION_NON_TRANSPOSE,
         &alpha, A->sp, A->vx_desc, &beta, A->vy_desc,
-        CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, A->spmv_buf));
+        CUDA_R_64F, R3_SPMV_ALG, A->spmv_buf));
 }
 
 // =====================================================================
@@ -646,6 +650,7 @@ int main(int argc, char* argv[])
            n_steps, dt, n_steps*dt, k_assemble);
 
     // --- GPU Setup ---
+    r3_device_guard();
     cudaSetDevice(0);
     GPUConfig gpuCfg = detectGPU(0);
     printGPUInfo(&gpuCfg);
@@ -1429,6 +1434,8 @@ int main(int argc, char* argv[])
     // =================================================================
     printf("\n=================================================================\n");
     printf("SIMULATION COMPLETE\n");
+    printf("  cuSPARSE config: %s, preprocess total %.3f ms\n",
+           r3_alg().name, r3_preprocess_total_ms());
     printf("=================================================================\n");
     printf("  Steps: %d, dt=%.2e, t_end=%.3f s\n", n_steps, dt, n_steps*dt);
     printf("  Assembly calls: %d (every %d steps)\n", n_assemblies, k_assemble);

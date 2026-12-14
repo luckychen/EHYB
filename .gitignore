@@ -1,0 +1,7 @@
+# Build artifacts are published outside the repository via git archive builds
+benchmarks/spmv_legacy/*.o
+benchmarks/spmv_legacy/testbench
+benchmarks/spmv_legacy/pcg_test
+benchmarks/spmv_legacy/r1_pilot
+benchmarks/spmv_legacy/read/
+*.o

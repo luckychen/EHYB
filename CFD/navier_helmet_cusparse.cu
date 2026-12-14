@@ -20,6 +20,10 @@
 #include <cuda_runtime.h>
 #include <cublas_v2.h>
 #include <cusparse.h>
+#include "r3_cusparse.h"
+#ifdef USE_GINKGO
+#include "cfd_ginkgo.h"
+#endif
 // cusolverDn.h no longer needed (S_p uses iterative CG, not dense Cholesky)
 
 #include "gpu_detect.h"
@@ -149,7 +153,7 @@ struct CsrSpMat {
         cusparseDnVecSetValues(vy_desc, y_d);
         cusparseSpMV(sp_handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
             &alpha, sp, vx_desc, &beta, vy_desc,
-            CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, spmv_buf);
+            CUDA_R_64F, R3_SPMV_ALG, spmv_buf);
     }
 };
 
@@ -173,8 +177,10 @@ static void build_csr_spmv(cusparseHandle_t sp_h, CsrSpMat& mat,
     double one=1.0, zero=0.0;
     CHECK_CUSPARSE(cusparseSpMV_bufferSize(sp_h, CUSPARSE_OPERATION_NON_TRANSPOSE,
         &one, mat.sp, mat.vx_desc, &zero, mat.vy_desc,
-        CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &mat.spmv_buf_size));
+        CUDA_R_64F, R3_SPMV_ALG, &mat.spmv_buf_size));
     CHECK_CUDA(cudaMalloc(&mat.spmv_buf, mat.spmv_buf_size));
+    r3_preprocess(sp_h, mat.sp, mat.vx_desc, mat.vy_desc, n, m, mat.spmv_buf,
+                  nullptr, nullptr, "cfd_B/Bt");
 }
 
 // =====================================================================
@@ -326,9 +332,10 @@ struct SpCGSolver {
         CHECK_CUSPARSE(cusparseSpMV_bufferSize(sp_h,
             CUSPARSE_OPERATION_NON_TRANSPOSE,
             &one, sp_mat, dn_p, &zero, dn_Ap,
-            CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &buf_sz));
+            CUDA_R_64F, R3_SPMV_ALG, &buf_sz));
         spmv_buf = nullptr;
         if (buf_sz > 0) CHECK_CUDA(cudaMalloc(&spmv_buf, buf_sz));
+        r3_preprocess(sp_h, sp_mat, dn_p, dn_Ap, n, n, spmv_buf, d_p, d_Ap, "cfd_Sp");
     }
 
     // Jacobi-PCG with device-side scalars — only syncs every cf iters for convergence
@@ -356,7 +363,7 @@ struct SpCGSolver {
             // Ap = Sp * p  (cusparseSpMV always takes host alpha/beta)
             CHECK_CUSPARSE(cusparseSpMV(sp_h, CUSPARSE_OPERATION_NON_TRANSPOSE,
                 &sp_one, sp_mat, dn_p, &sp_zero, dn_Ap,
-                CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, spmv_buf));
+                CUDA_R_64F, R3_SPMV_ALG, spmv_buf));
             CHECK_CUBLAS(cublasDdot(bl_h, n, d_p, 1, d_Ap, 1, d_pAp)); // pAp = p·Ap
             sp_cg_alpha<<<1,1>>>(d_alpha, d_neg_alpha, d_rz, d_pAp);    // α, -α on device
             CHECK_CUBLAS(cublasDaxpy(bl_h, n, d_alpha,     d_p,  1, d_phi, 1)); // x+=α*p
@@ -430,6 +437,9 @@ static void usage(const char* prog) {
     printf("  -es <N>     save ParaView output every N steps; 0=disabled (default: 0)\n");
     printf("  -od <dir>   output directory for ParaView files (default: output)\n");
     printf("  -bin        write binary .vtu files (default: ASCII)\n");
+#ifdef USE_GINKGO
+    printf("  -g  <fmt>   momentum solve with Ginkgo BiCGSTAB; fmt = csr or csr_classical\n");
+#endif
     printf("  Note: use -es 0 for pure timing benchmarks (no I/O overhead)\n");
 }
 
@@ -456,6 +466,9 @@ int main(int argc, char* argv[])
     int    export_step     = 0;       // 0 = disabled; use -es N to enable
     const char* output_dir = "output";
     bool   binary_output   = false;   // -bin: write binary .vtu; default: ASCII
+#ifdef USE_GINKGO
+    const char* gko_format = "";      // -g: Ginkgo operator format; empty = the program's BiCGSTAB
+#endif
 
     for (int i = 1; i < argc; i++) {
         if      (!strcmp(argv[i],"-m")   && i+1<argc) mesh_file      = argv[++i];
@@ -474,6 +487,9 @@ int main(int argc, char* argv[])
         else if (!strcmp(argv[i],"-es")  && i+1<argc) export_step    = atoi(argv[++i]);
         else if (!strcmp(argv[i],"-od")  && i+1<argc) output_dir     = argv[++i];
         else if (!strcmp(argv[i],"-bin"))              binary_output  = true;
+#ifdef USE_GINKGO
+        else if (!strcmp(argv[i],"-g")   && i+1<argc) gko_format     = argv[++i];
+#endif
         else if (!strcmp(argv[i],"-h"))  { usage(argv[0]); return 0; }
         else { printf("Unknown option: %s\n", argv[i]); usage(argv[0]); return 1; }
     }
@@ -488,6 +504,7 @@ int main(int argc, char* argv[])
     printf("  u_inlet=%.2f m/s, nu=%.2e, Cs=%.2f\n", u_inlet, nu_lam, Cs);
     printf("  Steps: %d, dt=%.2e, t_end=%.3f s\n\n", n_steps, dt, n_steps*dt);
 
+    r3_device_guard();
     cudaSetDevice(0);
     GPUConfig gpuCfg = detectGPU(0); printGPUInfo(&gpuCfg); printf("\n");
 
@@ -778,8 +795,10 @@ int main(int argc, char* argv[])
     { double one=1.0, zero=0.0;
       CHECK_CUSPARSE(cusparseSpMV_bufferSize(sp_handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
           &one, A_csr.sp, A_csr.vx_desc, &zero, A_csr.vy_desc,
-          CUDA_R_64F, CUSPARSE_SPMV_ALG_DEFAULT, &A_csr.spmv_buf_size));
+          CUDA_R_64F, R3_SPMV_ALG, &A_csr.spmv_buf_size));
       CHECK_CUDA(cudaMalloc(&A_csr.spmv_buf, A_csr.spmv_buf_size)); }
+    r3_preprocess(sp_handle, A_csr.sp, A_csr.vx_desc, A_csr.vy_desc, dim_vel, dim_vel,
+                  A_csr.spmv_buf, nullptr, nullptr, "cfd_A");
     printf("  A_csr uploaded (structure fixed, values updated each assembly).\n");
 
     // B, Bt
@@ -889,6 +908,16 @@ int main(int argc, char* argv[])
 
     BiCGSTABCSR bicg_ws; bicg_ws.init(dim_vel);
     printf("  All device buffers allocated. BiCGSTAB-CSR workspace initialized.\n\n");
+#ifdef USE_GINKGO
+    GkoCfd* gk = nullptr;
+    int gko_not_converged = 0;
+    if (gko_format[0] != '\0') {
+        // Ginkgo works in place on A_rp_d / A_ci_d / A_val_d and inv_diag_d: the assembly below
+        // updates them every kA steps exactly as for the cuSPARSE solve
+        gk = gko_cfd_init(dim_vel, nnz_A, A_rp_d, A_ci_d, A_val_d, inv_diag_d, gko_format,
+                          bicg_tol, bicg_max_iter, rhs_H_d, u_star_d);
+    }
+#endif
 
     // =================================================================
     // PARAVIEW OUTPUT SETUP (disabled when export_step == 0)
@@ -983,8 +1012,20 @@ int main(int argc, char* argv[])
 
         // ── MOMENTUM SOLVE ───────────────────────────────────────────────
         cudaEventRecord(ev_bicg_s);
+#ifdef USE_GINKGO
+        int iters;
+        if (gk) {
+            int conv = 0;
+            iters = gko_cfd_solve(gk, &conv);
+            if (!conv) gko_not_converged++;
+        } else {
+            iters = bicg_ws.solve(bl_handle, sp_handle, &A_csr, inv_diag_d,
+                                  rhs_H_d, u_star_d, bicg_tol, bicg_max_iter, conv_freq);
+        }
+#else
         int iters = bicg_ws.solve(bl_handle, sp_handle, &A_csr, inv_diag_d,
                                    rhs_H_d, u_star_d, bicg_tol, bicg_max_iter, conv_freq);
+#endif
         total_bicg_iters += iters;
         cudaEventRecord(ev_bicg_e);
 
@@ -1061,11 +1102,17 @@ int main(int argc, char* argv[])
 
     printf("\n=================================================================\n");
     printf("SIMULATION COMPLETE (cuSPARSE CSR)\n");
+    printf("  cuSPARSE config: %s, preprocess total %.3f ms\n",
+           r3_alg().name, r3_preprocess_total_ms());
     printf("=================================================================\n");
     printf("  Steps: %d, dt=%.2e, t_end=%.3f s\n", n_steps, dt, n_steps*dt);
     printf("  Assembly calls: %d (every %d steps)\n", n_assemblies, k_assemble);
     printf("  Total BiCGSTAB iters: %d (avg %.1f/step)\n",
            total_bicg_iters, (double)total_bicg_iters/n_steps);
+#ifdef USE_GINKGO
+    if (gk) printf("  Ginkgo momentum solves not converged: %d\n", gko_not_converged);
+    else    printf("  Momentum solve: the program's BiCGSTAB (no -g given)\n");
+#endif
     printf("  GPU simulation time: %.2f ms = %.2f s\n", sim_ms, sim_ms/1000.0);
     printf("  Per-step: %.3f ms (%.1f steps/s)\n", sim_ms/n_steps, 1000.0*n_steps/sim_ms);
     printf("\n--- Time Breakdown ---\n");
@@ -1078,6 +1125,9 @@ int main(int argc, char* argv[])
 
     // Cleanup
     delete pv_dc;
+#ifdef USE_GINKGO
+    if (gk) gko_cfd_free(gk);
+#endif
     bicg_ws.free_all();
     cudaFree(elem_jac_d); cudaFree(nu_eff_d); cudaFree(h_e_d);
     cudaFree(dof_map_d); cudaFree(scat_csr_d); cudaFree(csr_diag_pos_d); cudaFree(M_diag_d);
